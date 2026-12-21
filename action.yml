@@ -1,23 +1,33 @@
-name: The name of your action here
-description: Provide a description here
-author: Your name or organization here
+name: Setup ClassIsland
+description: Prepare a Windows ClassIsland plugin development environment
+author: Jack-tendy-538
 
-# Add your action's branding here. This will appear on the GitHub Marketplace.
 branding:
-  icon: heart
-  color: red
+  icon: package
+  color: blue
 
-# Define your inputs here.
 inputs:
-  milliseconds:
-    description: Your input description here
-    required: true
-    default: '1000'
+  ref:
+    description: ClassIsland branch, tag, or commit to set up
+    required: false
+    default: master
+  artifact-name:
+    description: Exact Actions artifact name to look for on the selected commit
+    required: false
+    default: out_app_windows_x64_full_folder
+  github-token:
+    description: Token with Actions read access to ClassIsland/ClassIsland
+    required: false
 
-# Define your outputs here.
 outputs:
-  time:
-    description: Your output description here
+  binary-file:
+    description: Path to ClassIsland.Desktop.exe
+  binary-directory:
+    description: Directory containing ClassIsland.Desktop.exe and runtime files
+  commit-sha:
+    description: ClassIsland commit used to prepare the environment
+  artifact-used:
+    description: Whether a matching workflow artifact was used
 
 runs:
   using: node24

@@ -16,7 +16,7 @@ import require$$0$3 from 'node:net';
 import require$$2 from 'node:http';
 import require$$0$2 from 'node:stream';
 import require$$0 from 'node:buffer';
-import require$$0$4 from 'node:util';
+import require$$0$4, { promisify } from 'node:util';
 import require$$7 from 'node:querystring';
 import require$$8 from 'node:events';
 import require$$0$5 from 'node:diagnostics_channel';
@@ -32,6 +32,11 @@ import require$$1$5 from 'node:dns';
 import require$$5$3 from 'string_decoder';
 import 'child_process';
 import 'timers';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, writeFile as writeFile$1, mkdir as mkdir$1, readdir as readdir$1 } from 'node:fs/promises';
+import os$1 from 'node:os';
+import path from 'node:path';
 
 // We use any as a valid input type
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -27951,6 +27956,24 @@ var ExitCode;
      */
     ExitCode[ExitCode["Failure"] = 1] = "Failure";
 })(ExitCode || (ExitCode = {}));
+//-----------------------------------------------------------------------
+// Variables
+//-----------------------------------------------------------------------
+/**
+ * Sets env variable for this action and future actions in the job
+ * @param name the name of the variable to set
+ * @param val the value of the variable. Non-string values will be converted to a string via JSON.stringify
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function exportVariable(name, val) {
+    const convertedVal = toCommandValue(val);
+    process.env[name] = convertedVal;
+    const filePath = process.env['GITHUB_ENV'] || '';
+    if (filePath) {
+        return issueFileCommand('ENV', prepareKeyValueMessage(name, val));
+    }
+    issueCommand('set-env', { name }, convertedVal);
+}
 /**
  * Gets the value of an input.
  * Unless trimWhitespace is set to false in InputOptions, the value is also trimmed.
@@ -27992,13 +28015,6 @@ function setFailed(message) {
     error(message);
 }
 /**
- * Writes debug message to user log
- * @param message debug message
- */
-function debug(message) {
-    issueCommand('debug', {}, message);
-}
-/**
  * Adds an error issue
  * @param message error issue message. Errors will be converted to string via toString()
  * @param properties optional properties to add to the annotation.
@@ -28006,43 +28022,350 @@ function debug(message) {
 function error(message, properties = {}) {
     issueCommand('error', toCommandProperties(properties), message instanceof Error ? message.toString() : message);
 }
-
 /**
- * Waits for a number of milliseconds.
- *
- * @param {number} milliseconds The number of milliseconds to wait.
- * @returns {Promise<string>} Resolves with 'done!' after the wait is over.
+ * Adds a warning issue
+ * @param message warning issue message. Errors will be converted to string via toString()
+ * @param properties optional properties to add to the annotation.
  */
-async function wait(milliseconds) {
-  return new Promise((resolve) => {
-    if (isNaN(milliseconds)) throw new Error('milliseconds is not a number')
+function warning(message, properties = {}) {
+    issueCommand('warning', toCommandProperties(properties), message instanceof Error ? message.toString() : message);
+}
+/**
+ * Writes info to log with console.log.
+ * @param message info message
+ */
+function info(message) {
+    process.stdout.write(message + os.EOL);
+}
 
-    setTimeout(() => resolve('done!'), milliseconds);
+const apiBaseUrl = 'https://api.github.com/repos/ClassIsland/ClassIsland';
+
+async function requestJson(url, token) {
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28'
+    }
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `GitHub API request failed with ${response.status} ${response.statusText}. Ensure github-token can read Actions artifacts in ClassIsland/ClassIsland.`
+    )
+  }
+
+  return response.json()
+}
+
+async function getCommitSha(ref, token) {
+  const commit = await requestJson(
+    `${apiBaseUrl}/commits/${encodeURIComponent(ref)}`,
+    token
+  );
+
+  if (!commit.sha) {
+    throw new Error(`GitHub did not return a commit SHA for ref "${ref}".`)
+  }
+
+  return commit.sha
+}
+
+async function findMatchingArtifact(commitSha, artifactName, token) {
+  for (let page = 1; ; page += 1) {
+    const result = await requestJson(
+      `${apiBaseUrl}/actions/artifacts?per_page=100&page=${page}`,
+      token
+    );
+    const artifacts = result.artifacts || [];
+    const matchingArtifact = artifacts.find(
+      (artifact) =>
+        artifact.name === artifactName &&
+        !artifact.expired &&
+        artifact.workflow_run?.head_sha === commitSha
+    );
+
+    if (matchingArtifact) return matchingArtifact
+    if (artifacts.length < 100) return undefined
+  }
+}
+
+const execFileAsync = promisify(execFile);
+const repository = 'ClassIsland/ClassIsland';
+const executableName = 'ClassIsland.Desktop.exe';
+
+function runCommand(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      ...options,
+      stdio: 'inherit',
+      windowsHide: true
+    });
+
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`${command} exited with code ${code}.`));
+      }
+    });
   })
 }
 
-/**
- * The main function for the action.
- *
- * @returns {Promise<void>} Resolves when the action is complete.
- */
+async function findExecutable(directory) {
+  let entries;
+  try {
+    entries = await readdir$1(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  }
+
+  for (const entry of entries) {
+    const entryPath = path.join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      const executable = await findExecutable(entryPath);
+      if (executable) return executable
+    } else if (entry.isFile() && entry.name === executableName) {
+      return entryPath
+    }
+  }
+
+  return undefined
+}
+
+async function extractZip(archivePath, destinationPath) {
+  await mkdir$1(destinationPath, { recursive: true });
+  await runCommand(
+    'pwsh',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Expand-Archive -LiteralPath $env:CLASSISLAND_ARCHIVE -DestinationPath $env:CLASSISLAND_DESTINATION -Force'
+    ],
+    {
+      env: {
+        ...process.env,
+        CLASSISLAND_ARCHIVE: archivePath,
+        CLASSISLAND_DESTINATION: destinationPath
+      }
+    }
+  );
+}
+
+async function findZipFiles(directory) {
+  const entries = await readdir$1(directory, { withFileTypes: true });
+  const zipFiles = [];
+
+  for (const entry of entries) {
+    const entryPath = path.join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      zipFiles.push(...(await findZipFiles(entryPath)));
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.zip')) {
+      zipFiles.push(entryPath);
+    }
+  }
+
+  return zipFiles
+}
+
+async function resolveArtifactDirectory(artifactPath, workingDirectory) {
+  const artifactDirectory = path.join(workingDirectory, 'artifact');
+  const appDirectory = path.join(workingDirectory, 'app');
+  await extractZip(artifactPath, artifactDirectory);
+
+  let executable = await findExecutable(artifactDirectory);
+  if (!executable) {
+    const zipFiles = await findZipFiles(artifactDirectory);
+    if (zipFiles.length !== 1) {
+      throw new Error(
+        `Expected one ClassIsland package ZIP in the artifact, found ${zipFiles.length}.`
+      )
+    }
+
+    await extractZip(zipFiles[0], appDirectory);
+    executable = await findExecutable(appDirectory);
+  }
+
+  if (!executable) {
+    throw new Error(
+      `${executableName} was not found in the downloaded artifact.`
+    )
+  }
+
+  return executable
+}
+
+async function runSourceBuild(ref, workingDirectory) {
+  const sourceDirectory = path.join(workingDirectory, 'source');
+
+  info(`No matching artifact found. Building ClassIsland from ${ref}.`);
+  await runCommand('git', [
+    'clone',
+    '--filter=blob:none',
+    '--no-checkout',
+    `https://github.com/${repository}.git`,
+    sourceDirectory
+  ]);
+  await runCommand('git', ['checkout', '--detach', ref], {
+    cwd: sourceDirectory
+  });
+
+  try {
+    const { stdout } = await execFileAsync('dotnet', ['--list-sdks']);
+    if (!stdout.split(/\r?\n/).some((line) => /^\s*8\./.test(line))) {
+      throw new Error(
+        'The .NET 8 SDK is required for the source-build fallback. Add actions/setup-dotnet with version 8.0.x before this action.'
+      )
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      throw new Error(
+        'The .NET SDK is required for the source-build fallback. Add actions/setup-dotnet with version 8.0.x before this action.'
+      )
+    }
+    throw error
+  }
+
+  await runCommand(
+    'pwsh',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      path.join(sourceDirectory, 'tools', 'plugin', 'build.ps1')
+    ],
+    { cwd: sourceDirectory }
+  );
+
+  const executable = await findExecutable(
+    path.join(sourceDirectory, 'ClassIsland.Desktop', 'bin', 'Debug')
+  );
+  if (!executable) {
+    throw new Error(
+      'The ClassIsland build completed without producing ClassIsland.Desktop.exe.'
+    )
+  }
+
+  return executable
+}
+
+async function downloadArtifact(artifact, token, workingDirectory) {
+  const url = `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`;
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28'
+    }
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `Could not download artifact ${artifact.name}: GitHub returned ${response.status} ${response.statusText}.`
+    )
+  }
+
+  const archive = Buffer.from(await response.arrayBuffer());
+  if (artifact.digest) {
+    const [algorithm, expectedDigest] = artifact.digest.split(':', 2);
+    if (algorithm !== 'sha256') {
+      throw new Error(`Unsupported artifact digest algorithm: ${algorithm}.`)
+    }
+
+    const actualDigest = createHash('sha256').update(archive).digest('hex');
+    if (actualDigest !== expectedDigest) {
+      throw new Error('Downloaded artifact failed its SHA-256 digest check.')
+    }
+  }
+
+  const archivePath = path.join(workingDirectory, 'artifact.zip');
+  await writeFile$1(archivePath, archive);
+  return archivePath
+}
+
 async function run() {
   try {
-    const ms = getInput('milliseconds');
+    if (process.platform !== 'win32') {
+      throw new Error(
+        'Setup ClassIsland currently requires a Windows runner (for example, windows-latest).'
+      )
+    }
 
-    // Debug logs are only output if the `ACTIONS_STEP_DEBUG` secret is true
-    debug(`Waiting ${ms} milliseconds ...`);
+    const ref = getInput('ref') || 'master';
+    const artifactName =
+      getInput('artifact-name') || 'out_app_windows_x64_full_folder';
+    const token = getInput('github-token');
+    const workingDirectory = await mkdtemp(
+      path.join(process.env.RUNNER_TEMP || os$1.tmpdir(), 'classisland-')
+    );
 
-    // Log the current timestamp, wait, then log the new timestamp
-    debug(new Date().toTimeString());
-    await wait(parseInt(ms, 10));
-    debug(new Date().toTimeString());
+    let executable;
+    let commitSha;
+    let artifactUsed = false;
 
-    // Set outputs for other workflow steps to use
-    setOutput('time', new Date().toTimeString());
+    if (token) {
+      commitSha = await getCommitSha(ref, token);
+      const artifact = await findMatchingArtifact(
+        commitSha,
+        artifactName,
+        token
+      );
+
+      if (artifact) {
+        info(
+          `Downloading ${artifactName} for ClassIsland commit ${commitSha}.`
+        );
+        const archivePath = await downloadArtifact(
+          artifact,
+          token,
+          workingDirectory
+        );
+        executable = await resolveArtifactDirectory(
+          archivePath,
+          workingDirectory
+        );
+        artifactUsed = true;
+      } else {
+        info(
+          `No unexpired ${artifactName} artifact exists for ${commitSha}.`
+        );
+      }
+    } else {
+      warning(
+        'github-token was not provided; skipping artifact lookup and building from source.'
+      );
+    }
+
+    if (!executable) {
+      executable = await runSourceBuild(ref, workingDirectory);
+      if (!commitSha) {
+        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+          cwd: path.join(workingDirectory, 'source')
+        });
+        commitSha = stdout.trim();
+      }
+    }
+
+    const binaryDirectory = path.dirname(executable);
+    exportVariable('ClassIsland_DebugBinaryFile', executable);
+    exportVariable('ClassIsland_DebugBinaryDirectory', binaryDirectory);
+    setOutput('binary-file', executable);
+    setOutput('binary-directory', binaryDirectory);
+    setOutput('commit-sha', commitSha);
+    setOutput('artifact-used', String(artifactUsed));
+    info(
+      `ClassIsland development environment is ready at ${binaryDirectory}.`
+    );
   } catch (error) {
-    // Fail the workflow run if an error occurs
-    if (error instanceof Error) setFailed(error.message);
+    setFailed(error instanceof Error ? error.message : String(error));
   }
 }
 
