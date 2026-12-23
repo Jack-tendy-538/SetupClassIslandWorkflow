@@ -15,6 +15,10 @@ inputs:
     description: Exact Actions artifact name to look for on the selected commit
     required: false
     default: out_app_windows_x64_full_folder
+  release-asset-name:
+    description: Exact ZIP asset name to use from the latest stable release
+    required: false
+    default: ClassIsland_app_windows_x64_full_folder.zip
   github-token:
     description: Token with Actions read access to ClassIsland/ClassIsland
     required: false
@@ -28,6 +32,10 @@ outputs:
     description: ClassIsland commit used to prepare the environment
   artifact-used:
     description: Whether a matching workflow artifact was used
+  release-used:
+    description: Whether a release asset was used
+  release-tag:
+    description: Tag of the release used, if any
 
 runs:
   using: node24

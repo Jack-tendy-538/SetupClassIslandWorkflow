@@ -1,5 +1,9 @@
 import { jest } from '@jest/globals'
-import { findMatchingArtifact, getCommitSha } from '../src/classisland.js'
+import {
+  findMatchingArtifact,
+  getCommitSha,
+  getLatestReleaseAsset
+} from '../src/classisland.js'
 
 describe('ClassIsland artifact lookup', () => {
   afterEach(() => {
@@ -87,7 +91,50 @@ describe('ClassIsland artifact lookup', () => {
       )
 
     await expect(getCommitSha('master', 'token')).rejects.toThrow(
-      'Ensure github-token can read Actions artifacts in ClassIsland/ClassIsland'
+      'GitHub API request failed with 403 Forbidden'
     )
+  })
+
+  it('finds a named asset in the latest stable release without a token', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          tag_name: '2.1.0.1',
+          assets: [
+            {
+              name: 'ClassIsland_app_windows_x64_full_folder.zip',
+              browser_download_url: 'https://example.test/classisland.zip'
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    )
+
+    await expect(
+      getLatestReleaseAsset('ClassIsland_app_windows_x64_full_folder.zip')
+    ).resolves.toMatchObject({
+      tag_name: '2.1.0.1',
+      browser_download_url: 'https://example.test/classisland.zip'
+    })
+
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.github.com/repos/ClassIsland/ClassIsland/releases/latest',
+      expect.objectContaining({
+        headers: expect.not.objectContaining({
+          Authorization: expect.anything()
+        })
+      })
+    )
+  })
+
+  it('returns no asset when there is no latest release', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('', { status: 404, statusText: 'Not Found' })
+      )
+
+    await expect(getLatestReleaseAsset('missing.zip')).resolves.toBeUndefined()
   })
 })

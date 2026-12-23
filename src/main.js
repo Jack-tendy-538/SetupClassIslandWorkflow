@@ -5,7 +5,11 @@ import { mkdtemp, mkdir, readdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { findMatchingArtifact, getCommitSha } from './classisland.js'
+import {
+  findMatchingArtifact,
+  getCommitSha,
+  getLatestReleaseAsset
+} from './classisland.js'
 
 const execFileAsync = promisify(execFile)
 const repository = 'ClassIsland/ClassIsland'
@@ -174,25 +178,23 @@ async function runSourceBuild(ref, workingDirectory) {
   return executable
 }
 
-async function downloadArtifact(artifact, token, workingDirectory) {
-  const url = `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`
+async function downloadFile(url, token, destinationPath, digest) {
+  const headers = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+
   const response = await fetch(url, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28'
-    }
+    headers
   })
 
   if (!response.ok) {
     throw new Error(
-      `Could not download artifact ${artifact.name}: GitHub returned ${response.status} ${response.statusText}.`
+      `Download failed: GitHub returned ${response.status} ${response.statusText}.`
     )
   }
 
   const archive = Buffer.from(await response.arrayBuffer())
-  if (artifact.digest) {
-    const [algorithm, expectedDigest] = artifact.digest.split(':', 2)
+  if (digest) {
+    const [algorithm, expectedDigest] = digest.split(':', 2)
     if (algorithm !== 'sha256') {
       throw new Error(`Unsupported artifact digest algorithm: ${algorithm}.`)
     }
@@ -203,9 +205,8 @@ async function downloadArtifact(artifact, token, workingDirectory) {
     }
   }
 
-  const archivePath = path.join(workingDirectory, 'artifact.zip')
-  await writeFile(archivePath, archive)
-  return archivePath
+  await writeFile(destinationPath, archive)
+  return destinationPath
 }
 
 export async function run() {
@@ -219,6 +220,9 @@ export async function run() {
     const ref = core.getInput('ref') || 'master'
     const artifactName =
       core.getInput('artifact-name') || 'out_app_windows_x64_full_folder'
+    const releaseAssetName =
+      core.getInput('release-asset-name') ||
+      'ClassIsland_app_windows_x64_full_folder.zip'
     const token = core.getInput('github-token')
     const workingDirectory = await mkdtemp(
       path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'classisland-')
@@ -227,48 +231,90 @@ export async function run() {
     let executable
     let commitSha
     let artifactUsed = false
+    let releaseUsed = false
+    let releaseTag = ''
 
     if (token) {
-      commitSha = await getCommitSha(ref, token)
-      const artifact = await findMatchingArtifact(
-        commitSha,
-        artifactName,
-        token
-      )
+      try {
+        commitSha = await getCommitSha(ref, token)
+        const artifact = await findMatchingArtifact(
+          commitSha,
+          artifactName,
+          token
+        )
 
-      if (artifact) {
-        core.info(
-          `Downloading ${artifactName} for ClassIsland commit ${commitSha}.`
-        )
-        const archivePath = await downloadArtifact(
-          artifact,
-          token,
-          workingDirectory
-        )
-        executable = await resolveArtifactDirectory(
-          archivePath,
-          workingDirectory
-        )
-        artifactUsed = true
-      } else {
-        core.info(
-          `No unexpired ${artifactName} artifact exists for ${commitSha}.`
+        if (artifact) {
+          core.info(
+            `Downloading ${artifactName} for ClassIsland commit ${commitSha}.`
+          )
+          const archivePath = await downloadFile(
+            `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`,
+            token,
+            path.join(workingDirectory, 'artifact.zip'),
+            artifact.digest
+          )
+          executable = await resolveArtifactDirectory(
+            archivePath,
+            workingDirectory
+          )
+          artifactUsed = true
+        } else {
+          core.info(
+            `No unexpired ${artifactName} artifact exists for ${commitSha}.`
+          )
+        }
+      } catch (error) {
+        core.warning(
+          `Could not use a ClassIsland Actions artifact: ${error.message}`
         )
       }
     } else {
       core.warning(
-        'github-token was not provided; skipping artifact lookup and building from source.'
+        'github-token was not provided; skipping Actions artifact lookup.'
       )
     }
 
     if (!executable) {
-      executable = await runSourceBuild(ref, workingDirectory)
-      if (!commitSha) {
-        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
-          cwd: path.join(workingDirectory, 'source')
-        })
-        commitSha = stdout.trim()
+      try {
+        const releaseAsset = await getLatestReleaseAsset(
+          releaseAssetName,
+          token
+        )
+
+        if (releaseAsset) {
+          core.info(
+            `Downloading ${releaseAssetName} from ClassIsland release ${releaseAsset.tag_name}.`
+          )
+          const archivePath = await downloadFile(
+            releaseAsset.browser_download_url,
+            '',
+            path.join(workingDirectory, 'release.zip'),
+            releaseAsset.digest
+          )
+          executable = await resolveArtifactDirectory(
+            archivePath,
+            workingDirectory
+          )
+          releaseUsed = true
+          releaseTag = releaseAsset.tag_name
+        } else {
+          core.info(
+            `No latest ClassIsland release asset named ${releaseAssetName} was found.`
+          )
+        }
+      } catch (error) {
+        core.warning(
+          `Could not use a ClassIsland release asset: ${error.message}`
+        )
       }
+    }
+
+    if (!executable) {
+      executable = await runSourceBuild(ref, workingDirectory)
+      const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: path.join(workingDirectory, 'source')
+      })
+      commitSha = stdout.trim()
     }
 
     const binaryDirectory = path.dirname(executable)
@@ -276,8 +322,10 @@ export async function run() {
     core.exportVariable('ClassIsland_DebugBinaryDirectory', binaryDirectory)
     core.setOutput('binary-file', executable)
     core.setOutput('binary-directory', binaryDirectory)
-    core.setOutput('commit-sha', commitSha)
+    core.setOutput('commit-sha', commitSha || '')
     core.setOutput('artifact-used', String(artifactUsed))
+    core.setOutput('release-used', String(releaseUsed))
+    core.setOutput('release-tag', releaseTag)
     core.info(
       `ClassIsland development environment is ready at ${binaryDirectory}.`
     )

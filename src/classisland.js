@@ -1,17 +1,20 @@
 const apiBaseUrl = 'https://api.github.com/repos/ClassIsland/ClassIsland'
 
-async function requestJson(url, token) {
+async function requestJson(url, token = '') {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28'
+  }
+  if (token) headers.Authorization = `Bearer ${token}`
+
   const response = await fetch(url, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28'
-    }
+    headers
   })
 
+  if (response.status === 404) return undefined
   if (!response.ok) {
     throw new Error(
-      `GitHub API request failed with ${response.status} ${response.statusText}. Ensure github-token can read Actions artifacts in ClassIsland/ClassIsland.`
+      `GitHub API request failed with ${response.status} ${response.statusText}.`
     )
   }
 
@@ -24,7 +27,7 @@ export async function getCommitSha(ref, token) {
     token
   )
 
-  if (!commit.sha) {
+  if (!commit?.sha) {
     throw new Error(`GitHub did not return a commit SHA for ref "${ref}".`)
   }
 
@@ -47,5 +50,18 @@ export async function findMatchingArtifact(commitSha, artifactName, token) {
 
     if (matchingArtifact) return matchingArtifact
     if (artifacts.length < 100) return undefined
+  }
+}
+
+export async function getLatestReleaseAsset(assetName, token = '') {
+  const release = await requestJson(`${apiBaseUrl}/releases/latest`, token)
+  if (!release) return undefined
+
+  const asset = release.assets?.find((item) => item.name === assetName)
+  if (!asset) return undefined
+
+  return {
+    ...asset,
+    tag_name: release.tag_name
   }
 }
