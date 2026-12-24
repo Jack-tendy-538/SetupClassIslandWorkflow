@@ -1,20 +1,21 @@
 {
-  "name": "javascript-action",
-  "description": "GitHub Actions JavaScript Template",
+  "name": "setup-classisland",
+  "description": "Prepare a Windows ClassIsland plugin development environment",
   "version": "0.0.0",
   "author": "",
   "type": "module",
   "private": true,
-  "homepage": "https://github.com/actions/javascript-action#readme",
+  "homepage": "https://github.com/Jack-tendy-538/SetupClassIslandWorkflow#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/actions/javascript-action.git"
+    "url": "git+https://github.com/Jack-tendy-538/SetupClassIslandWorkflow.git"
   },
   "bugs": {
-    "url": "https://github.com/actions/javascript-action/issues"
+    "url": "https://github.com/Jack-tendy-538/SetupClassIslandWorkflow/issues"
   },
   "keywords": [
-    "actions"
+    "classisland",
+    "github-actions"
   ],
   "exports": {
     ".": "./dist/index.js"

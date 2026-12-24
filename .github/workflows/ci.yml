@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,19 +47,29 @@ jobs:
 
   test-action:
     name: GitHub Actions Test
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
 
     steps:
       - name: Checkout
         id: checkout
         uses: actions/checkout@v6
 
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
       - name: Test Local Action
         id: test-action
         uses: ./
-        with:
-          milliseconds: 2000
 
-      - name: Print Output
-        id: output
-        run: echo "${{ steps.test-action.outputs.time }}"
+      - name: Verify setup outputs
+        shell: pwsh
+        run: |
+          if (-not (Test-Path $env:ClassIsland_DebugBinaryFile)) {
+            throw "ClassIsland executable not found: $env:ClassIsland_DebugBinaryFile"
+          }
+          if (-not (Test-Path $env:ClassIsland_DebugBinaryDirectory)) {
+            throw "ClassIsland directory not found: $env:ClassIsland_DebugBinaryDirectory"
+          }

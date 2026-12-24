@@ -1,62 +1,140 @@
-/**
- * Unit tests for the action's main functionality, src/main.js
- *
- * To mock dependencies in ESM, you can create fixtures that export mock
- * functions and objects. For example, the core module is mocked in this test,
- * so that the actual '@actions/core' module is not imported.
- */
 import { jest } from '@jest/globals'
-import * as core from '../__fixtures__/core.js'
-import { wait } from '../__fixtures__/wait.js'
+import {
+  findMatchingArtifact,
+  getCommitSha,
+  getLatestReleaseAsset
+} from '../src/classisland.js'
 
-// Mocks should be declared before the module being tested is imported.
-jest.unstable_mockModule('@actions/core', () => core)
-jest.unstable_mockModule('../src/wait.js', () => ({ wait }))
-
-// The module being tested should be imported dynamically. This ensures that the
-// mocks are used in place of any actual dependencies.
-const { run } = await import('../src/main.js')
-
-describe('main.js', () => {
-  beforeEach(() => {
-    // Set the action's inputs as return values from core.getInput().
-    core.getInput.mockImplementation(() => '500')
-
-    // Mock the wait function so that it does not actually wait.
-    wait.mockImplementation(() => Promise.resolve('done!'))
-  })
-
+describe('ClassIsland artifact lookup', () => {
   afterEach(() => {
-    jest.resetAllMocks()
+    jest.restoreAllMocks()
   })
 
-  it('Sets the time output', async () => {
-    await run()
+  it('resolves a ref to its commit SHA', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ sha: 'abc123' }), { status: 200 })
+      )
 
-    // Verify the time output was set.
-    expect(core.setOutput).toHaveBeenNthCalledWith(
-      1,
-      'time',
-      // Simple regex to match a time string in the format HH:MM:SS.
-      expect.stringMatching(/^\d{2}:\d{2}:\d{2}/)
+    await expect(getCommitSha('feature/plugin-dev', 'token')).resolves.toBe(
+      'abc123'
+    )
+
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.github.com/repos/ClassIsland/ClassIsland/commits/feature%2Fplugin-dev',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer token'
+        })
+      })
     )
   })
 
-  it('Sets a failed status', async () => {
-    // Clear the getInput mock and return an invalid value.
-    core.getInput.mockClear().mockReturnValueOnce('this is not a number')
-
-    // Clear the wait mock and return a rejected promise.
-    wait
-      .mockClear()
-      .mockRejectedValueOnce(new Error('milliseconds is not a number'))
-
-    await run()
-
-    // Verify that the action was marked as failed.
-    expect(core.setFailed).toHaveBeenNthCalledWith(
-      1,
-      'milliseconds is not a number'
+  it('selects a non-expired artifact built from the exact commit', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          artifacts: [
+            {
+              id: 1,
+              name: 'app',
+              expired: false,
+              workflow_run: { head_sha: 'older-commit' }
+            },
+            {
+              id: 2,
+              name: 'other-app',
+              expired: false,
+              workflow_run: { head_sha: 'target-commit' }
+            },
+            {
+              id: 3,
+              name: 'app',
+              expired: true,
+              workflow_run: { head_sha: 'target-commit' }
+            },
+            {
+              id: 4,
+              name: 'app',
+              expired: false,
+              workflow_run: { head_sha: 'target-commit' }
+            }
+          ]
+        }),
+        { status: 200 }
+      )
     )
+
+    await expect(
+      findMatchingArtifact('target-commit', 'app', 'token')
+    ).resolves.toMatchObject({ id: 4 })
+  })
+
+  it('returns no artifact when the commit has no matching build', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ artifacts: [] }), { status: 200 })
+      )
+
+    await expect(
+      findMatchingArtifact('target-commit', 'app', 'token')
+    ).resolves.toBeUndefined()
+  })
+
+  it('reports API permission errors instead of hiding them', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('', { status: 403, statusText: 'Forbidden' })
+      )
+
+    await expect(getCommitSha('master', 'token')).rejects.toThrow(
+      'GitHub API request failed with 403 Forbidden'
+    )
+  })
+
+  it('finds a named asset in the latest stable release without a token', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          tag_name: '2.1.0.1',
+          assets: [
+            {
+              name: 'ClassIsland_app_windows_x64_full_folder.zip',
+              browser_download_url: 'https://example.test/classisland.zip'
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    )
+
+    await expect(
+      getLatestReleaseAsset('ClassIsland_app_windows_x64_full_folder.zip')
+    ).resolves.toMatchObject({
+      tag_name: '2.1.0.1',
+      browser_download_url: 'https://example.test/classisland.zip'
+    })
+
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.github.com/repos/ClassIsland/ClassIsland/releases/latest',
+      expect.objectContaining({
+        headers: expect.not.objectContaining({
+          Authorization: expect.anything()
+        })
+      })
+    )
+  })
+
+  it('returns no asset when there is no latest release', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('', { status: 404, statusText: 'Not Found' })
+      )
+
+    await expect(getLatestReleaseAsset('missing.zip')).resolves.toBeUndefined()
   })
 })
